@@ -1,0 +1,372 @@
+import React, { useEffect, useState } from 'react'
+import { motion, AnimatePresence } from 'framer-motion'
+
+// Single-file React app (Tailwind + Framer Motion recommended)
+// Default credentials: user@example.com / password123
+
+const DEVICE_KEY = 'sps_device_id'
+const USER_DEVICE_PREFIX = 'sps_user_device_' // + email
+const USER_BALANCE_PREFIX = 'sps_balance_' // + email
+
+function ensureDeviceId() {
+  let id = localStorage.getItem(DEVICE_KEY)
+  if (!id) {
+    id = Math.random().toString(36).slice(2)
+    localStorage.setItem(DEVICE_KEY, id)
+  }
+  return id
+}
+
+export default function SocialPaypalSim() {
+  const deviceId = ensureDeviceId()
+  const [route, setRoute] = useState('login') // login, dashboard, send, invoice, confirm
+  const [user, setUser] = useState(null)
+  const [loading, setLoading] = useState(false)
+  const [recent, setRecent] = useState([])
+  const [message, setMessage] = useState('')
+
+  useEffect(() => {
+    // try auto-login if session present
+    const sess = JSON.parse(localStorage.getItem('sps_session') || 'null')
+    if (sess && sess.email) {
+      setUser({ email: sess.email })
+      setRoute('dashboard')
+      loadRecent(sess.email)
+    }
+  }, [])
+
+  function loadRecent(email) {
+    const r = JSON.parse(localStorage.getItem('sps_recent_' + email) || '[]')
+    setRecent(r.reverse())
+  }
+
+  function saveRecent(email, entry) {
+    const key = 'sps_recent_' + email
+    const arr = JSON.parse(localStorage.getItem(key) || '[]')
+    arr.push(entry)
+    localStorage.setItem(key, JSON.stringify(arr))
+    loadRecent(email)
+  }
+
+  function getBalance(email) {
+    return Number(localStorage.getItem(USER_BALANCE_PREFIX + email) || 1000)
+  }
+
+  function setBalance(email, val) {
+    localStorage.setItem(USER_BALANCE_PREFIX + email, String(val))
+  }
+
+  async function handleLogin({ email, password }) {
+    setMessage('')
+    setLoading(true)
+    await new Promise(r => setTimeout(r, 800))
+    // naive auth: match defaults or previously "registered" password
+    const stored = JSON.parse(localStorage.getItem('sps_users') || '{}')
+    const userRec = stored[email]
+    if (!userRec) {
+      setMessage('No account found. Creating new account (registered to this device).')
+      // register user to this device
+      stored[email] = { password: password }
+      localStorage.setItem('sps_users', JSON.stringify(stored))
+      localStorage.setItem(USER_DEVICE_PREFIX + email, deviceId)
+      setBalance(email, 1000)
+      localStorage.setItem('sps_session', JSON.stringify({ email }))
+      setUser({ email })
+      loadRecent(email)
+      setRoute('dashboard')
+      setLoading(false)
+      return
+    }
+    // check password
+    if (userRec.password !== password) {
+      setMessage('Wrong password')
+      setLoading(false)
+      return
+    }
+    // enforce single-device rule: check stored device
+    const registered = localStorage.getItem(USER_DEVICE_PREFIX + email)
+    if (registered && registered !== deviceId) {
+      setMessage('This account is already registered to another device. (Simulated single-device lock)')
+      setLoading(false)
+      return
+    }
+    // register device if none
+    if (!registered) localStorage.setItem(USER_DEVICE_PREFIX + email, deviceId)
+
+    localStorage.setItem('sps_session', JSON.stringify({ email }))
+    setUser({ email })
+    loadRecent(email)
+    setRoute('dashboard')
+    setLoading(false)
+  }
+
+  function handleLogout() {
+    localStorage.removeItem('sps_session')
+    setUser(null)
+    setRoute('login')
+  }
+
+  // send money flow
+  async function sendMoney(toEmail, amount, note) {
+    if (!user) return
+    amount = Number(amount)
+    if (isNaN(amount) || amount <= 0) {
+      setMessage('Enter a valid amount')
+      return
+    }
+    const balance = getBalance(user.email)
+    if (amount > balance) {
+      setMessage('Insufficient funds')
+      return
+    }
+    setLoading(true)
+    setRoute('loading')
+    await new Promise(r => setTimeout(r, 1200))
+    // Deduct from sender
+    setBalance(user.email, balance - amount)
+    // Credit receiver
+    const receiverBal = getBalance(toEmail)
+    setBalance(toEmail, receiverBal + amount)
+    const entry = { type: 'send', to: toEmail, amount, note, date: new Date().toISOString() }
+    saveRecent(user.email, entry)
+    saveRecent(toEmail, { type: 'receive', from: user.email, amount, note, date: new Date().toISOString() })
+    setLoading(false)
+    setRoute('confirm')
+  }
+
+  // add cash animation sim
+  async function addCash(amount) {
+    if (!user) return
+    amount = Number(amount)
+    if (isNaN(amount) || amount <= 0) {
+      setMessage('Enter valid amount')
+      return
+    }
+    setMessage('')
+    setLoading(true)
+    setRoute('loading')
+    // animated loading simulated
+    for (let i = 0; i < 900; i += 300) {
+      await new Promise(r => setTimeout(r, 250))
+    }
+    const bal = getBalance(user.email)
+    setBalance(user.email, bal + amount)
+    saveRecent(user.email, { type: 'add', amount, date: new Date().toISOString() })
+    setLoading(false)
+    setRoute('dashboard')
+  }
+
+  // invoice creation
+  function createInvoice(forEmail, amount, memo) {
+    if (!user) return
+    const inv = { id: Math.random().toString(36).slice(2, 8), from: user.email, to: forEmail, amount: Number(amount), memo, date: new Date().toISOString() }
+    // store invoice locally
+    const key = 'sps_invoices_' + forEmail
+    const arr = JSON.parse(localStorage.getItem(key) || '[]')
+    arr.push(inv)
+    localStorage.setItem(key, JSON.stringify(arr))
+    saveRecent(user.email, { type: 'invoice_sent', invoice: inv, date: inv.date })
+    setMessage('Invoice created and sent (simulated).')
+  }
+
+  // small UI components
+  function TopBar() {
+    return (
+      <div className="bg-gradient-to-r from-sky-500 to-indigo-600 text-white p-4 rounded-b-2xl shadow-lg flex items-center justify-between">
+        <div className="flex items-center gap-3">
+          <div className="w-11 h-11 rounded-full bg-white bg-opacity-20 flex items-center justify-center text-xl font-bold">{user?.email?.[0]?.toUpperCase()}</div>
+          <div>
+            <div className="text-sm opacity-90">{user?.email}</div>
+            <div className="text-xs opacity-80">Balance: ${getBalance(user?.email || '')}</div>
+          </div>
+        </div>
+        <div className="flex gap-2 items-center">
+          <button className="bg-white bg-opacity-18 px-3 py-2 rounded-xl text-sm" onClick={() => setRoute('dashboard')}>Dashboard</button>
+          <button className="bg-white/30 px-3 py-2 rounded-xl text-sm" onClick={() => setRoute('send')}>Send</button>
+          <button className="bg-white/30 px-3 py-2 rounded-xl text-sm" onClick={() => setRoute('invoice')}>Invoice</button>
+          <button className="bg-white/10 px-3 py-2 rounded-xl text-sm" onClick={handleLogout}>Logout</button>
+        </div>
+      </div>
+    )
+  }
+
+  // Login view
+  function LoginView() {
+    const [email, setEmail] = useState('user@example.com')
+    const [password, setPassword] = useState('password123')
+    return (
+      <div className="max-w-md mx-auto mt-12 p-6 bg-white rounded-2xl shadow">
+        <h2 className="text-2xl font-bold mb-4">Welcome back</h2>
+        <input className="w-full p-3 rounded-lg border mb-3" placeholder="Email" value={email} onChange={e => setEmail(e.target.value)} />
+        <input className="w-full p-3 rounded-lg border mb-3" placeholder="Password" type="password" value={password} onChange={e => setPassword(e.target.value)} />
+        <button className="w-full py-3 bg-indigo-600 text-white rounded-lg font-semibold" onClick={() => handleLogin({ email, password })}>Login / Register</button>
+        <div className="mt-3 text-sm text-red-600">{message}</div>
+        <div className="mt-4 text-xs text-gray-500">Note: This demo registers new accounts to the current device only (simulates single-device lock).</div>
+      </div>
+    )
+  }
+
+  function Dashboard() {
+    if (!user) return null
+    return (
+      <div className="p-4">
+        <div className="grid grid-cols-2 gap-4 mb-4">
+          <div className="p-4 bg-white rounded-2xl shadow">
+            <div className="text-sm text-gray-500">Available</div>
+            <div className="text-2xl font-bold">${getBalance(user.email)}</div>
+          </div>
+          <div className="p-4 bg-white rounded-2xl shadow">
+            <div className="text-sm text-gray-500">Recent activity</div>
+            <div className="text-lg">{recent.length}</div>
+          </div>
+        </div>
+
+        <div className="p-4 bg-white rounded-2xl shadow mb-4">
+          <h3 className="font-semibold mb-2">Quick Actions</h3>
+          <div className="flex gap-2">
+            <button className="flex-1 py-3 rounded-xl bg-gradient-to-r from-green-400 to-green-600 text-white" onClick={() => setRoute('send')}>Send</button>
+            <button className="flex-1 py-3 rounded-xl bg-gradient-to-r from-orange-400 to-orange-600 text-white" onClick={() => setRoute('invoice')}>Invoice</button>
+            <button className="flex-1 py-3 rounded-xl border" onClick={() => setRoute('add')}>Add Cash</button>
+          </div>
+        </div>
+
+        <div className="p-4 bg-white rounded-2xl shadow">
+          <h3 className="font-semibold mb-3">Recent</h3>
+          {recent.length === 0 && <div className="text-sm text-gray-400">No activity yet</div>}
+          <ul className="space-y-2">
+            {recent.map((r, i) => (
+              <li key={i} className="flex justify-between items-center bg-gray-50 p-3 rounded-lg">
+                <div>
+                  <div className="text-sm">{formatRecentTitle(r)}</div>
+                  <div className="text-xs text-gray-500">{new Date(r.date).toLocaleString()}</div>
+                </div>
+                <div className="font-semibold">{r.amount ? '$' + r.amount : ''}</div>
+              </li>
+            ))}
+          </ul>
+        </div>
+      </div>
+    )
+  }
+
+  function formatRecentTitle(r) {
+    if (r.type === 'send') return `Sent to ${r.to} — ${r.note || ''}`
+    if (r.type === 'receive') return `Received from ${r.from}`
+    if (r.type === 'add') return `Added cash $${r.amount}`
+    if (r.type === 'invoice_sent') return `Invoice sent ${r.invoice.id} — $${r.invoice.amount}`
+    return JSON.stringify(r)
+  }
+
+  function SendView() {
+    const [to, setTo] = useState('friend@example.com')
+    const [amount, setAmount] = useState(10)
+    const [note, setNote] = useState('Thanks!')
+    return (
+      <div className="p-4">
+        <div className="bg-white p-4 rounded-2xl shadow">
+          <h3 className="font-semibold mb-2">Send Money</h3>
+          <input className="w-full p-3 rounded-lg border mb-3" placeholder="To (email)" value={to} onChange={e => setTo(e.target.value)} />
+          <input className="w-full p-3 rounded-lg border mb-3" placeholder="Amount" value={amount} onChange={e => setAmount(e.target.value)} />
+          <input className="w-full p-3 rounded-lg border mb-3" placeholder="Note" value={note} onChange={e => setNote(e.target.value)} />
+          <div className="flex gap-2">
+            <button className="flex-1 py-3 bg-indigo-600 text-white rounded-xl" onClick={() => sendMoney(to, amount, note)}>Pay</button>
+            <button className="flex-1 py-3 border rounded-xl" onClick={() => { setRoute('dashboard') }}>Cancel</button>
+          </div>
+          <div className="text-sm text-red-600 mt-2">{message}</div>
+        </div>
+      </div>
+    )
+  }
+
+  function InvoiceView() {
+    const [to, setTo] = useState('client@example.com')
+    const [amount, setAmount] = useState(50)
+    const [memo, setMemo] = useState('Design work')
+    return (
+      <div className="p-4">
+        <div className="bg-white p-4 rounded-2xl shadow">
+          <h3 className="font-semibold mb-2">Create Invoice</h3>
+          <input className="w-full p-3 rounded-lg border mb-3" placeholder="To (email)" value={to} onChange={e => setTo(e.target.value)} />
+          <input className="w-full p-3 rounded-lg border mb-3" placeholder="Amount" value={amount} onChange={e => setAmount(e.target.value)} />
+          <input className="w-full p-3 rounded-lg border mb-3" placeholder="Memo" value={memo} onChange={e => setMemo(e.target.value)} />
+          <div className="flex gap-2">
+            <button className="flex-1 py-3 bg-orange-500 text-white rounded-xl" onClick={() => createInvoice(to, amount, memo)}>Create & Send</button>
+            <button className="flex-1 py-3 border rounded-xl" onClick={() => setRoute('dashboard')}>Cancel</button>
+          </div>
+          <div className="text-sm text-green-600 mt-2">{message}</div>
+        </div>
+      </div>
+    )
+  }
+
+  function AddCashView() {
+    const [amount, setAmount] = useState(20)
+    return (
+      <div className="p-4">
+        <div className="bg-white p-6 rounded-2xl shadow">
+          <h3 className="font-semibold mb-4">Add Cash</h3>
+
+          <div className="mb-4">
+            <input className="w-full p-3 rounded-lg border" placeholder="Amount" value={amount} onChange={e => setAmount(e.target.value)} />
+          </div>
+          <div className="flex gap-2">
+            <button className="flex-1 py-3 bg-green-600 text-white rounded-xl" onClick={() => addCash(amount)}>Add Cash</button>
+            <button className="flex-1 py-3 border rounded-xl" onClick={() => setRoute('dashboard')}>Cancel</button>
+          </div>
+          <div className="mt-4 text-xs text-gray-500">This demo simulates adding money with a professional animated loader.</div>
+        </div>
+      </div>
+    )
+  }
+
+  function LoadingScreen() {
+    return (
+      <div className="p-8 flex flex-col items-center justify-center gap-4">
+        <motion.div animate={{ rotate: 360 }} transition={{ repeat: Infinity, duration: 1 }} className="w-20 h-20 rounded-full bg-gradient-to-r from-indigo-500 to-sky-400 shadow-lg flex items-center justify-center text-white font-bold">Pay</motion.div>
+        <div className="text-sm text-gray-600">Processing payment...</div>
+      </div>
+    )
+  }
+
+  function ConfirmScreen() {
+    return (
+      <div className="p-8 flex flex-col items-center gap-4">
+        <motion.div initial={{ scale: 0 }} animate={{ scale: 1 }} className="w-24 h-24 rounded-full bg-green-500 flex items-center justify-center text-white font-bold text-xl shadow-lg">✓</motion.div>
+        <div className="text-lg font-semibold">Payment confirmed</div>
+        <button className="mt-4 py-2 px-4 bg-indigo-600 text-white rounded-xl" onClick={() => setRoute('dashboard')}>Back to dashboard</button>
+      </div>
+    )
+  }
+
+  return (
+    <div className="min-h-screen bg-gray-100 p-6">
+      {!user && (
+        <div className="max-w-3xl mx-auto">
+          <div className="text-center mb-6">
+            <h1 className="text-3xl font-bold">Social Payments — Demo</h1>
+            <p className="text-sm text-gray-500">Single-user/password per device. Demo only.</p>
+          </div>
+          <LoginView />
+        </div>
+      )}
+
+      {user && (
+        <div className="max-w-3xl mx-auto">
+          <TopBar />
+          <div className="-mt-6">
+            <div className="bg-transparent p-4">
+              <AnimatePresence exitBeforeEnter>
+                {route === 'dashboard' && <motion.div key="d" initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }}><Dashboard /></motion.div>}
+                {route === 'send' && <motion.div key="s" initial={{ opacity: 0, x: 20 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0 }}><SendView /></motion.div>}
+                {route === 'invoice' && <motion.div key="i" initial={{ opacity: 0, x: 20 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0 }}><InvoiceView /></motion.div>}
+                {route === 'add' && <motion.div key="a" initial={{ opacity: 0, x: -20 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0 }}><AddCashView /></motion.div>}
+                {route === 'loading' && <motion.div key="l" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}><LoadingScreen /></motion.div>}
+                {route === 'confirm' && <motion.div key="c" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}><ConfirmScreen /></motion.div>}
+              </AnimatePresence>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  )
+}
